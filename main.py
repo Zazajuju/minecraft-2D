@@ -1,158 +1,274 @@
-import os
+from __future__ import annotations
+
 import sys
+import asyncio
+from typing import Dict, List, Optional, Tuple
 
 import pygame
 
-
-# --- Configuration ---
-TILE_SIZE = 96
-WORLD_WIDTH = 32  # number of tiles horizontally
-SKY_ROWS = 8
-SOIL_ROWS = 3
-STONE_ROWS = 10
-
-WORLD_HEIGHT = SKY_ROWS + SOIL_ROWS + STONE_ROWS
-SCREEN_WIDTH = WORLD_WIDTH * TILE_SIZE
-SCREEN_HEIGHT = WORLD_HEIGHT * TILE_SIZE
-TARGET_FPS = 60
-
-
-ASSET_DIR = os.path.join(os.path.dirname(__file__), "texture")
-
-
-def load_texture(name: str) -> pygame.Surface:
-    """Load a texture from the texture directory and scale it to TILE_SIZE."""
-    path = os.path.join(ASSET_DIR, name)
-    surface = pygame.image.load(path).convert_alpha()
-    return pygame.transform.smoothscale(surface, (TILE_SIZE, TILE_SIZE))
+from game import config
+from game.actions import attempt_place_block, update_block_breaking
+from game.assets import IS_WEB
+from game.blocks import Block, init_block_library
+from game.save_load import load_game, save_game
+from game.camera import get_camera_offset
+from game.game_state import start_new_game
+from game.player import Player
+from game.ui import (
+    Button,
+    draw_hotbar,
+    draw_menu,
+    draw_inventory_screen,
+    draw_place_mode_button,
+    draw_world,
+    draw_confirmation_dialog,
+    get_place_mode_button_rect,
+)
+from game.world import compute_solid_rects
 
 
-def build_world():
-    """Create the tile map and a list of solid rects for collisions."""
-    tiles = []
-    solids = []
-
-    texture_map = {
-        "grass": load_texture("terre-herbe.png"),
-        "dirt": load_texture("terre.png"),
-        "stone": load_texture("pierre.png"),
-    }
-
-    for row in range(WORLD_HEIGHT):
-        tile_row = []
-        for col in range(WORLD_WIDTH):
-            texture = None
-            if row >= SKY_ROWS:
-                depth = row - SKY_ROWS
-                if depth == 0:
-                    texture = texture_map["grass"]
-                elif depth < SOIL_ROWS:
-                    texture = texture_map["dirt"]
-                elif depth < SOIL_ROWS + STONE_ROWS:
-                    texture = texture_map["stone"]
-
-            tile_row.append(texture)
-            if texture:
-                rect = pygame.Rect(col * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE)
-                solids.append(rect)
-
-        tiles.append(tile_row)
-
-    return tiles, solids
+def build_menu_buttons() -> List[Button]:
+    button_width = 320
+    button_height = 70
+    button_x = (config.SCREEN_WIDTH - button_width) // 2
+    start_y = config.SCREEN_HEIGHT // 2
+    return [
+        Button("Nouvelle partie", pygame.Rect(button_x, start_y, button_width, button_height), True),
+        Button(
+            "Charger partie",
+            pygame.Rect(button_x, start_y + button_height + 20, button_width, button_height),
+            True,
+        ),
+    ]
 
 
-class Player:
-    def __init__(self):
-        player_image = load_texture("joueur.png")
-        self.image = player_image
-        self.rect = self.image.get_rect()
-        ground_y = SKY_ROWS * TILE_SIZE
-        self.rect.midbottom = (SCREEN_WIDTH // 2, ground_y)
-        self.velocity = pygame.Vector2(0, 0)
-        self.move_speed = 6
-        self.jump_speed = -18
-        self.gravity = 0.9
-        self.on_ground = False
-
-    def handle_input(self):
-        keys = pygame.key.get_pressed()
-        self.velocity.x = 0
-
-        if keys[pygame.K_LEFT] or keys[pygame.K_q]:
-            self.velocity.x = -self.move_speed
-        if keys[pygame.K_RIGHT] or keys[pygame.K_d]:
-            self.velocity.x = self.move_speed
-        if (keys[pygame.K_UP] or keys[pygame.K_z] or keys[pygame.K_SPACE]) and self.on_ground:
-            self.velocity.y = self.jump_speed
-
-    def apply_gravity(self):
-        self.velocity.y += self.gravity
-        if self.velocity.y > 20:
-            self.velocity.y = 20
-
-    def move(self, solids):
-        # Horizontal move
-        self.rect.x += int(self.velocity.x)
-        for solid in solids:
-            if self.rect.colliderect(solid):
-                if self.velocity.x > 0:
-                    self.rect.right = solid.left
-                elif self.velocity.x < 0:
-                    self.rect.left = solid.right
-
-        # Vertical move
-        self.rect.y += int(self.velocity.y)
-        self.on_ground = False
-        for solid in solids:
-            if self.rect.colliderect(solid):
-                if self.velocity.y > 0:
-                    self.rect.bottom = solid.top
-                    self.velocity.y = 0
-                    self.on_ground = True
-                elif self.velocity.y < 0:
-                    self.rect.top = solid.bottom
-                    self.velocity.y = 0
-
-        # Keep the player inside the level bounds
-        if self.rect.left < 0:
-            self.rect.left = 0
-        if self.rect.right > SCREEN_WIDTH:
-            self.rect.right = SCREEN_WIDTH
-
-
-def draw_world(surface, tiles):
-    for row_index, row in enumerate(tiles):
-        for col_index, texture in enumerate(row):
-            if texture:
-                surface.blit(texture, (col_index * TILE_SIZE, row_index * TILE_SIZE))
-
-
-def main():
+async def main() -> None:
     pygame.init()
     pygame.display.set_caption("Minecraft 2D")
-    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+    screen = pygame.display.set_mode((config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
     clock = pygame.time.Clock()
+    pygame.font.init()
 
-    tiles, solids = build_world()
-    player = Player()
+    hotbar_font = pygame.font.Font(None, 28)
+    hotbar_small_font = pygame.font.Font(None, 22)
+    menu_title_font = pygame.font.Font(None, 84)
+    menu_button_font = pygame.font.Font(None, 42)
+    debug_font = pygame.font.Font(None, 20)
+
+    block_library = init_block_library()
+    buttons = build_menu_buttons()
+
+    player: Optional[Player] = None
+    tiles: Optional[List[List[Dict[str, Optional[Block]]]]] = None
+    game_state = config.STATE_MENU
+
+    # Suivi manuel de l'état de la souris pour la compatibilité web
+    left_mouse_pressed = False
+    right_mouse_pressed = False
+    current_mouse_pos = (0, 0)
+    left_click_just_released = False  # ✅ Pour détecter le moment du relâchement
+    
+    # Debug messages pour affichage à l'écran
+    debug_messages = []
+    
+    # Boutons de confirmation pour nouvelle partie
+    confirm_new_game_button = Button("Oui", pygame.Rect(0, 0, 120, 60), True)
+    cancel_new_game_button = Button("Non", pygame.Rect(0, 0, 120, 60), True)
+    confirm_new_game_button.rect.center = (config.SCREEN_WIDTH // 2 - 100, config.SCREEN_HEIGHT // 2 + 100)
+    cancel_new_game_button.rect.center = (config.SCREEN_WIDTH // 2 + 100, config.SCREEN_HEIGHT // 2 + 100)
 
     while True:
-        for event in pygame.event.get():
+        if IS_WEB:
+            dt = clock.get_time() / 1000.0
+            if dt <= 0:  # ⚠️ Sur web, dt peut être 0, on force un minimum
+                dt = 1.0 / config.TARGET_FPS
+        else:
+            dt = clock.tick(config.TARGET_FPS) / 1000.0
+        dt = min(0.1, dt)
+
+        events = pygame.event.get()
+        for event in events:
             if event.type == pygame.QUIT:
+                if player and tiles:
+                    await save_game(player, tiles)
                 pygame.quit()
                 sys.exit()
+            
+            # Mettre à jour la position de la souris en fonction des événements pour meilleure compatibilité web
+            if hasattr(event, 'pos'):
+                current_mouse_pos = event.pos
+            
+            # Mettre à jour l'état de la souris en fonction des événements
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                current_mouse_pos = event.pos
+                if event.button == 1:
+                    left_mouse_pressed = True
+                    left_click_just_released = False
+                    print(f"✓ MOUSEBUTTONDOWN LEFT @ {event.pos}")
+                if event.button == 3:
+                    right_mouse_pressed = True
+                    print(f"✓ MOUSEBUTTONDOWN RIGHT @ {event.pos}")
+            elif event.type == pygame.MOUSEBUTTONUP:
+                current_mouse_pos = event.pos
+                if event.button == 1:
+                    left_mouse_pressed = False
+                    left_click_just_released = True
+                    print(f"✓ MOUSEBUTTONUP LEFT @ {event.pos}")
+                if event.button == 3:
+                    right_mouse_pressed = False
+                    print(f"✓ MOUSEBUTTONUP RIGHT @ {event.pos}")
+                    if player:
+                        player.right_click_held = False
 
-        player.handle_input()
-        player.apply_gravity()
-        player.move(solids)
+            # --- Gestion des entrées par état ---
+            if game_state == config.STATE_MENU:
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    mouse_pos = pygame.mouse.get_pos()
+                    for idx, button in enumerate(buttons):
+                        if button.rect.collidepoint(mouse_pos) and button.enabled:
+                            if idx == 0:  # Nouvelle partie
+                                game_state = config.STATE_CONFIRM_NEW_GAME
+                            elif idx == 1:  # Charger partie
+                                loaded_data = await load_game(block_library)
+                                if loaded_data:
+                                    player, tiles = loaded_data
+                                    game_state = config.STATE_PLAYING
+                            break  # Sortir de la boucle des boutons
+            
+            elif game_state == config.STATE_CONFIRM_NEW_GAME:
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    mouse_pos = pygame.mouse.get_pos()
+                    if confirm_new_game_button.rect.collidepoint(mouse_pos):
+                        # Confirmer = créer nouvelle partie
+                        player, tiles = start_new_game(block_library)
+                        game_state = config.STATE_PLAYING
+                    elif cancel_new_game_button.rect.collidepoint(mouse_pos):
+                        # Annuler = revenir au menu
+                        game_state = config.STATE_MENU
+            
+            elif game_state == config.STATE_PLAYING and player:
+                if event.type == pygame.KEYDOWN:
+                    if event.key in config.HOTBAR_SLOT_KEYS:
+                        player.select_slot(config.HOTBAR_SLOT_KEYS[event.key])
+                    elif event.key == pygame.K_e:
+                        game_state = config.STATE_INVENTORY
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    place_button_rect = get_place_mode_button_rect()
+                    if place_button_rect.collidepoint(event.pos):
+                        player.toggle_place_mode()
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
+                    camera_offset = get_camera_offset(player.rect, player.draw_offset, player.image.get_size())
+                    attempt_place_block(player, tiles, camera_offset, event.pos)
+            
+            elif game_state == config.STATE_INVENTORY and player:
+                if event.type == pygame.KEYDOWN and event.key == pygame.K_e:
+                    game_state = config.STATE_PLAYING
+                # La logique de clic sur le bouton de sauvegarde est déplacée après le rendu
+                # pour utiliser le rect du bouton qui vient d'être dessiné.
+                # L'événement sera réutilisé là-bas.
 
-        screen.fill((135, 206, 235))  # simple sky blue background
-        draw_world(screen, tiles)
-        screen.blit(player.image, player.rect)
+        if game_state == config.STATE_MENU:
+            # --- Rendu (Menu) ---
+            current_mouse_pos = pygame.mouse.get_pos()
+            mouse_pos = current_mouse_pos
+            hovered_button: Optional[int] = None
+            for idx, button in enumerate(buttons):
+                if button.rect.collidepoint(mouse_pos):
+                    hovered_button = idx
+                    break
+            draw_menu(screen, menu_title_font, menu_button_font, buttons, hovered_button)
+
+        elif game_state == config.STATE_CONFIRM_NEW_GAME:
+            # --- Rendu (Confirmation Nouvelle Partie) ---
+            draw_menu(screen, menu_title_font, menu_button_font, buttons, None)
+            
+            # Déterminer quel bouton est survolé
+            current_mouse_pos = pygame.mouse.get_pos()
+            hovered_confirm: Optional[int] = None
+            if confirm_new_game_button.rect.collidepoint(current_mouse_pos):
+                hovered_confirm = 0
+            elif cancel_new_game_button.rect.collidepoint(current_mouse_pos):
+                hovered_confirm = 1
+            
+            draw_confirmation_dialog(screen, menu_title_font, menu_button_font, confirm_new_game_button, cancel_new_game_button, hovered_confirm)
+
+        elif game_state == config.STATE_PLAYING and player and tiles:
+            # --- Logique de mise à jour (Jeu) ---
+            # On vérifie que l'état n'a pas changé après la gestion des entrées
+            if game_state != config.STATE_PLAYING:
+                continue
+
+            # Mettre à jour la position de la souris pour chaque frame
+            current_mouse_pos = pygame.mouse.get_pos()
+
+            player.handle_input()
+            player.apply_gravity()
+            solids = compute_solid_rects(tiles)
+            player.move(solids)
+
+            camera_offset = get_camera_offset(player.rect, player.draw_offset, player.image.get_size())
+            
+            # ✅ Sur web, COMPLÉMENTER les événements avec get_pressed() 
+            # (au lieu de les override)
+            if IS_WEB:
+                mouse_buttons = pygame.mouse.get_pressed(3)  # Retourne (left, middle, right)
+                # Si get_pressed() dit que c'est pas pressé ET qu'on a pas reçu d'événement UP récemment,
+                # c'est un problème - on force la mise à jour
+                if not mouse_buttons[0] and left_mouse_pressed and not left_click_just_released:
+                    print("⚠️ CORRECTION WEB: get_pressed dit pas pressé mais état dit pressé")
+                    left_mouse_pressed = mouse_buttons[0]
+            
+            # ✅ Créer une nouvelle liste de debug POUR CETTE FRAME
+            frame_debug = []
+            
+            # État du clic
+            if left_mouse_pressed:
+                frame_debug.append(f"LEFT_HELD (progress: {player.break_progress:.2f}s), dt={dt:.4f}")
+            else:
+                if left_click_just_released:
+                    frame_debug.append("LEFT_RELEASED (just now)")
+                    left_click_just_released = False
+                else:
+                    frame_debug.append("LEFT_RELEASED")
+            
+            # Appeler le breaking avec les nouveaux messages
+            update_block_breaking(player, tiles, camera_offset, dt, left_mouse_pressed, right_mouse_pressed, current_mouse_pos, frame_debug)
+            
+            # Garder la liste courte (max 8 messages)
+            debug_messages = frame_debug[-8:]
+
+            # --- Rendu (Jeu) ---
+            screen.fill((135, 206, 235))
+            draw_world(screen, tiles, camera_offset)
+            draw_place_mode_button(screen, player, hotbar_small_font)
+            player_pos_x = player.rect.x - camera_offset.x - player.draw_offset.x
+            player_pos_y = player.rect.y - camera_offset.y - player.draw_offset.y
+            screen.blit(player.image, (int(player_pos_x), int(player_pos_y)))
+            draw_hotbar(screen, player, hotbar_font, hotbar_small_font)
+
+        elif game_state == config.STATE_INVENTORY and player and tiles:
+            # --- Rendu (Inventaire) et logique de clic UI ---
+            camera_offset = get_camera_offset(player.rect, player.draw_offset, player.image.get_size())
+            screen.fill((135, 206, 235))
+            draw_world(screen, tiles, camera_offset)
+            player_pos_x = player.rect.x - camera_offset.x - player.draw_offset.x
+            player_pos_y = player.rect.y - camera_offset.y - player.draw_offset.y
+            screen.blit(player.image, (int(player_pos_x), int(player_pos_y)))
+            save_button = draw_inventory_screen(screen, player, hotbar_font, hotbar_small_font)
+
+            # On ré-utilise la liste d'événements pour vérifier les clics sur l'UI qui vient d'être dessinée.
+            # C'est la seule exception où l'on parcourt les événements une seconde fois,
+            # car la position du bouton n'est connue qu'après le rendu.
+            for event in events:
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    if save_button.rect.collidepoint(event.pos):
+                        await save_game(player, tiles)
+                        print("Partie sauvegardée depuis l'inventaire !")
+                        game_state = config.STATE_PLAYING
 
         pygame.display.flip()
-        clock.tick(TARGET_FPS)
+        await asyncio.sleep(0)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
