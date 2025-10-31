@@ -82,6 +82,8 @@ PLACEABLE_ITEMS = {
     "bloc_de_pierre": "stone",
     "bois": "wood",
     "feuille": "leaf",
+    "planks": "planks",
+    "table-de-craft": "crafting_table",
 }
 
 ITEM_LABELS = {
@@ -92,6 +94,8 @@ ITEM_LABELS = {
     "bloc_de_pierre": "Pierre",
     "bois": "Bois",
     "feuille": "Feuille",
+    "planks": "Planches",
+    "table-de-craft": "Table de craft",
 }
 
 ICON_CACHE: Dict[str, pygame.Surface] = {}
@@ -138,6 +142,20 @@ def init_block_library() -> Dict[str, BlockType]:
                 drop_tool=None,
                 drop_item=None,
                 solid=False,
+            ),
+            "planks": BlockType(
+                id="planks",
+                texture_name="planche.png",
+                break_times={"default": 1.8},
+                drop_tool=None,
+                drop_item="planks",
+            ),
+            "crafting_table": BlockType(
+                id="crafting_table",
+                texture_name="table-de-craft.png",
+                break_times={"default": 2.4},
+                drop_tool=None,
+                drop_item="table-de-craft",
             ),
         }
     )

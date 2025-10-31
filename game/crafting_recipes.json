@@ -1,0 +1,30 @@
+{
+  "recipes": [
+    {
+      "id": "planks_from_wood",
+      "output": {
+        "item_id": "planks",
+        "quantity": 4
+      },
+      "grid": [
+        ["bois", null, null],
+        [null, null, null],
+        [null, null, null]
+      ],
+      "description": "Planches de bois"
+    },
+    {
+      "id": "crafting_table",
+      "output": {
+        "item_id": "table-de-craft",
+        "quantity": 1
+      },
+      "grid": [
+        ["planks", "planks", null],
+        ["planks", "planks", null],
+        [null, null, null]
+      ],
+      "description": "Table de craft"
+    }
+  ]
+}

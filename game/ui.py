@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 import pygame
 
 from . import config
-from .blocks import BLOCK_LIBRARY, ICON_CACHE, ITEM_LABELS, PLACEABLE_ITEMS
+from .blocks import BLOCK_LIBRARY, ICON_CACHE, ITEM_LABELS, PLACEABLE_ITEMS, InventorySlot
+from .crafting import load_crafting_recipes, craft_item, find_matching_recipe
 
 if TYPE_CHECKING:
     from .player import Player
@@ -17,6 +18,23 @@ class Button:
     label: str
     rect: pygame.Rect
     enabled: bool = True
+
+
+@dataclass
+class CraftingGrid:
+    """Représente la grille de craft 2x2"""
+    slots: List[List[InventorySlot]]
+    rects: List[List[pygame.Rect]]
+    craft_button_rect: pygame.Rect
+    
+    def __init__(self):
+        self.slots = [[InventorySlot() for _ in range(2)] for _ in range(2)]
+        self.rects = [[None for _ in range(2)] for _ in range(2)]
+        self.craft_button_rect = pygame.Rect(0, 0, 0, 0)
+
+
+# État global de la zone de craft
+CRAFTING_GRID = CraftingGrid()
 
 
 _PLACE_MODE_BUTTON_RECT = pygame.Rect(
@@ -94,11 +112,19 @@ def _draw_inventory_grid(
     font: pygame.font.Font,
     small_font: pygame.font.Font,
     selected_index: Optional[int] = None,
-) -> List[pygame.Rect]:
-    """Helper pour dessiner une grille d'inventaire (hotbar ou principale)."""
+    show_add_buttons: bool = False,
+) -> Tuple[List[pygame.Rect], Dict[int, pygame.Rect]]:
+    """
+    Helper pour dessiner une grille d'inventaire (hotbar ou principale).
+    
+    Returns:
+        (slot_rects, add_button_rects_dict)
+    """
     origin_x, origin_y = origin
     slot_rects = []
+    add_button_rects = {}
     icon_target_size = config.HOTBAR_SLOT_SIZE - 18
+    button_size = 24
 
     for i in range(rows * cols):
         row, col = divmod(i, cols)
@@ -141,8 +167,134 @@ def _draw_inventory_grid(
                 qty_surface = small_font.render(str(slot.quantity), True, (240, 240, 240))
                 qty_rect = qty_surface.get_rect(bottomright=(slot_rect.right - 6, slot_rect.bottom - 4))
                 surface.blit(qty_surface, qty_rect)
+            
+            # Bouton "+" pour ajouter au craft (coins en haut à droite)
+            if show_add_buttons:
+                add_btn_rect = pygame.Rect(
+                    slot_rect.right - button_size - 2,
+                    slot_rect.top + 2,
+                    button_size,
+                    button_size
+                )
+                add_button_rects[i] = add_btn_rect
+                pygame.draw.rect(surface, (80, 140, 80), add_btn_rect, border_radius=4)
+                pygame.draw.rect(surface, (180, 220, 180), add_btn_rect, width=1, border_radius=4)
+                plus_text = small_font.render("+", True, (245, 245, 245))
+                surface.blit(plus_text, plus_text.get_rect(center=add_btn_rect.center))
 
-    return slot_rects
+    return slot_rects, add_button_rects
+
+
+def draw_crafting_interface(
+    surface: pygame.Surface,
+    origin: Tuple[int, int],
+    font: pygame.font.Font,
+    small_font: pygame.font.Font,
+) -> Dict[Tuple[int, int], pygame.Rect]:
+    """
+    Dessine l'interface de craft 2x2.
+    
+    Returns:
+        Dictionnaire {(row, col): remove_button_rect}
+    """
+    global CRAFTING_GRID
+    
+    origin_x, origin_y = origin
+    slot_size = config.HOTBAR_SLOT_SIZE
+    padding = config.HOTBAR_PADDING
+    icon_target_size = slot_size - 18
+    button_size = 24
+    remove_button_rects = {}
+    
+    # Fond semi-transparent pour la zone de craft
+    craft_bg = pygame.Rect(
+        origin_x - padding,
+        origin_y - padding,
+        slot_size * 2 + padding * 3,
+        slot_size * 2 + padding * 3 + slot_size + 20,
+    )
+    bg_surface = pygame.Surface(craft_bg.size, pygame.SRCALPHA)
+    bg_surface.fill((20, 20, 40, 200))
+    surface.blit(bg_surface, craft_bg.topleft)
+    pygame.draw.rect(surface, (120, 140, 180), craft_bg, width=2, border_radius=8)
+    
+    # Titre
+    title = font.render("Craft", True, (200, 200, 220))
+    surface.blit(title, (origin_x, origin_y - 30))
+    
+    # Grille 2x2
+    for i in range(2):
+        for j in range(2):
+            slot_rect = pygame.Rect(
+                origin_x + j * (slot_size + padding),
+                origin_y + i * (slot_size + padding),
+                slot_size,
+                slot_size,
+            )
+            CRAFTING_GRID.rects[i][j] = slot_rect
+            
+            # Dessin du slot
+            pygame.draw.rect(surface, (60, 60, 90), slot_rect, border_radius=6)
+            pygame.draw.rect(surface, (150, 150, 180), slot_rect, width=1, border_radius=6)
+            
+            # Item
+            slot = CRAFTING_GRID.slots[i][j]
+            if slot.item_id and slot.quantity > 0:
+                icon_surface = get_inventory_icon(slot.item_id)
+                if icon_surface:
+                    scaled_icon = pygame.transform.smoothscale(icon_surface, (icon_target_size, icon_target_size))
+                    icon_pos = (
+                        slot_rect.centerx - scaled_icon.get_width() // 2,
+                        slot_rect.centery - scaled_icon.get_height() // 2,
+                    )
+                    surface.blit(scaled_icon, icon_pos)
+                else:
+                    label = ITEM_LABELS.get(slot.item_id, slot.item_id)
+                    text_surface = font.render(label, True, (240, 240, 240))
+                    text_rect = text_surface.get_rect(center=slot_rect.center)
+                    surface.blit(text_surface, text_rect)
+                
+                if slot.quantity > 1:
+                    qty_surface = small_font.render(str(slot.quantity), True, (240, 240, 240))
+                    qty_rect = qty_surface.get_rect(bottomright=(slot_rect.right - 6, slot_rect.bottom - 4))
+                    surface.blit(qty_surface, qty_rect)
+                
+                # Bouton "-" pour retirer du craft (coin en haut à droite)
+                remove_btn_rect = pygame.Rect(
+                    slot_rect.right - button_size - 2,
+                    slot_rect.top + 2,
+                    button_size,
+                    button_size
+                )
+                remove_button_rects[(i, j)] = remove_btn_rect
+                pygame.draw.rect(surface, (140, 80, 80), remove_btn_rect, border_radius=4)
+                pygame.draw.rect(surface, (220, 180, 180), remove_btn_rect, width=1, border_radius=4)
+                minus_text = small_font.render("-", True, (245, 245, 245))
+                surface.blit(minus_text, minus_text.get_rect(center=remove_btn_rect.center))
+    
+    # Bouton Craft
+    craft_button_y = origin_y + slot_size * 2 + padding * 2 + 10
+    craft_button = pygame.Rect(origin_x, craft_button_y, slot_size * 2 + padding, slot_size // 2 + 10)
+    CRAFTING_GRID.craft_button_rect = craft_button
+    
+    # Vérifier s'il y a une recette correspondante
+    recipe = find_matching_recipe(CRAFTING_GRID.slots)
+    button_color = (80, 140, 80) if recipe else (80, 80, 100)
+    pygame.draw.rect(surface, button_color, craft_button, border_radius=6)
+    pygame.draw.rect(surface, (180, 200, 180) if recipe else (140, 140, 160), craft_button, width=2, border_radius=6)
+    
+    craft_label = small_font.render("Crafter", True, (245, 245, 245))
+    surface.blit(craft_label, craft_label.get_rect(center=craft_button.center))
+    
+    # Afficher la recette
+    if recipe:
+        recipe_text = small_font.render(recipe.description, True, (180, 220, 180))
+        surface.blit(recipe_text, (origin_x, craft_button_y + craft_button.height + 10))
+    
+    return remove_button_rects
+
+
+
 
 
 def draw_inventory_screen(
@@ -150,8 +302,16 @@ def draw_inventory_screen(
     player: "Player",
     font: pygame.font.Font,
     small_font: pygame.font.Font,
-) -> Button:
-    """Dessine l'écran d'inventaire complet."""
+) -> Tuple[Button, Dict[int, pygame.Rect], Dict[Tuple[int, int], pygame.Rect]]:
+    """
+    Dessine l'écran d'inventaire complet.
+    
+    Returns:
+        (save_button, inventory_add_buttons_dict, crafting_remove_buttons_dict)
+        - inventory_add_buttons_dict: {slot_index: button_rect}
+        - crafting_remove_buttons_dict: {(row, col): button_rect}
+    """
+    
     # Fond semi-transparent
     overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
     overlay.fill((0, 0, 0, 180))
@@ -162,17 +322,33 @@ def draw_inventory_screen(
         config.INVENTORY_COLS * config.HOTBAR_SLOT_SIZE
         + (config.INVENTORY_COLS - 1) * config.HOTBAR_PADDING
     )
-    origin_x = (surface.get_width() - slot_area_width) // 2
-
-    # Dessiner l'inventaire principal
+    
+    # Ajouter de l'espace pour la zone de craft à gauche
+    craft_area_width = config.HOTBAR_SLOT_SIZE * 2 + config.HOTBAR_PADDING * 3 + 20
+    total_width = slot_area_width + craft_area_width + 30
+    start_x = (surface.get_width() - total_width) // 2
+    
+    # Zone de craft à gauche
+    craft_origin_x = start_x
     inv_rows = config.INVENTORY_ROWS
     inv_height = inv_rows * config.HOTBAR_SLOT_SIZE + (inv_rows - 1) * config.HOTBAR_PADDING
-    inv_origin_y = (surface.get_height() - inv_height - config.HOTBAR_SLOT_SIZE - 50) // 2
-    _draw_inventory_grid(surface, player.inventory, (origin_x, inv_origin_y), inv_rows, config.INVENTORY_COLS, font, small_font)
+    craft_origin_y = (surface.get_height() - inv_height - config.HOTBAR_SLOT_SIZE - 50) // 2
+    remove_buttons = draw_crafting_interface(surface, (craft_origin_x, craft_origin_y), font, small_font)
+
+    # Inventaire principal à droite
+    origin_x = craft_origin_x + craft_area_width + 10
+    inv_origin_y = craft_origin_y
+    _, inv_add_buttons = _draw_inventory_grid(surface, player.inventory, (origin_x, inv_origin_y), inv_rows, config.INVENTORY_COLS, font, small_font, show_add_buttons=True)
 
     # Dessiner la hotbar
     hotbar_origin_y = inv_origin_y + inv_height + 20
-    _draw_inventory_grid(surface, player.hotbar, (origin_x, hotbar_origin_y), 1, config.HOTBAR_SLOT_COUNT, font, small_font, player.selected_slot)
+    _, hotbar_add_buttons = _draw_inventory_grid(surface, player.hotbar, (origin_x, hotbar_origin_y), 1, config.HOTBAR_SLOT_COUNT, font, small_font, player.selected_slot, show_add_buttons=True)
+    
+    # Fusionner les boutons + de l'inventaire et hotbar
+    # Décaler les indices hotbar pour éviter les collisions
+    all_inventory_add_buttons = inv_add_buttons.copy()
+    for hotbar_idx, rect in hotbar_add_buttons.items():
+        all_inventory_add_buttons[config.INVENTORY_ROWS * config.INVENTORY_COLS + hotbar_idx] = rect
 
     # Bouton Sauvegarder
     save_button_rect = pygame.Rect(0, 0, 200, 50)
@@ -182,7 +358,9 @@ def draw_inventory_screen(
     pygame.draw.rect(surface, (180, 180, 190), save_button_rect, width=2, border_radius=10)
     save_label = font.render("Sauvegarder", True, (245, 245, 245))
     surface.blit(save_label, save_label.get_rect(center=save_button_rect.center))
-    return Button("Sauvegarder", save_button_rect, True)
+    save_button = Button("Sauvegarder", save_button_rect, True)
+    
+    return (save_button, all_inventory_add_buttons, remove_buttons)
 
 def draw_hotbar(
     surface: pygame.Surface,
@@ -208,7 +386,7 @@ def draw_hotbar(
     bg_surface.fill((0, 0, 0, 160))
     surface.blit(bg_surface, background_rect.topleft)
 
-    _draw_inventory_grid(surface, player.hotbar, (origin_x, origin_y), 1, config.HOTBAR_SLOT_COUNT, font, small_font, player.selected_slot)
+    _, _ = _draw_inventory_grid(surface, player.hotbar, (origin_x, origin_y), 1, config.HOTBAR_SLOT_COUNT, font, small_font, player.selected_slot)
 
 
 

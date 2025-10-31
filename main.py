@@ -9,7 +9,7 @@ import pygame
 from game import config
 from game.actions import attempt_place_block, update_block_breaking
 from game.assets import IS_WEB
-from game.blocks import Block, init_block_library
+from game.blocks import Block, init_block_library, InventorySlot
 from game.save_load import load_game, save_game
 from game.camera import get_camera_offset
 from game.game_state import start_new_game
@@ -23,8 +23,10 @@ from game.ui import (
     draw_world,
     draw_confirmation_dialog,
     get_place_mode_button_rect,
+    CRAFTING_GRID,
 )
 from game.world import compute_solid_rects
+from game.crafting import load_crafting_recipes, craft_item
 
 
 def build_menu_buttons() -> List[Button]:
@@ -56,6 +58,7 @@ async def main() -> None:
     debug_font = pygame.font.Font(None, 20)
 
     block_library = init_block_library()
+    load_crafting_recipes()  # Initialiser les recettes
     buttons = build_menu_buttons()
 
     player: Optional[Player] = None
@@ -254,17 +257,116 @@ async def main() -> None:
             player_pos_x = player.rect.x - camera_offset.x - player.draw_offset.x
             player_pos_y = player.rect.y - camera_offset.y - player.draw_offset.y
             screen.blit(player.image, (int(player_pos_x), int(player_pos_y)))
-            save_button = draw_inventory_screen(screen, player, hotbar_font, hotbar_small_font)
+            save_button, inv_add_buttons, craft_remove_buttons = draw_inventory_screen(screen, player, hotbar_font, hotbar_small_font)
 
             # On ré-utilise la liste d'événements pour vérifier les clics sur l'UI qui vient d'être dessinée.
             # C'est la seule exception où l'on parcourt les événements une seconde fois,
             # car la position du bouton n'est connue qu'après le rendu.
             for event in events:
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    if save_button.rect.collidepoint(event.pos):
-                        await save_game(player, tiles)
-                        print("Partie sauvegardée depuis l'inventaire !")
-                        game_state = config.STATE_PLAYING
+                    # Clic sur les boutons "+" de l'inventaire (ajouter au craft)
+                    button_clicked = False
+                    for slot_idx, plus_button in inv_add_buttons.items():
+                        if plus_button.collidepoint(event.pos):
+                            # Déterminer si c'est un slot d'inventaire ou hotbar
+                            inv_size = config.INVENTORY_ROWS * config.INVENTORY_COLS
+                            if slot_idx < inv_size:
+                                # Slot d'inventaire
+                                inventory_row = slot_idx // config.INVENTORY_COLS
+                                inventory_col = slot_idx % config.INVENTORY_COLS
+                                source_slot = player.inventory[inventory_row][inventory_col]
+                            else:
+                                # Hotbar
+                                hotbar_idx = slot_idx - inv_size
+                                source_slot = player.hotbar[hotbar_idx]
+                            
+                            # Si la source a un item, trouver le premier slot vide du craft
+                            if source_slot.item_id and source_slot.quantity > 0:
+                                found_empty_slot = False
+                                for i in range(2):
+                                    for j in range(2):
+                                        craft_slot = CRAFTING_GRID.slots[i][j]
+                                        if craft_slot.item_id is None or craft_slot.quantity == 0:
+                                            craft_slot.item_id = source_slot.item_id
+                                            craft_slot.quantity = 1
+                                            source_slot.quantity -= 1
+                                            if source_slot.quantity <= 0:
+                                                source_slot.item_id = None
+                                            print(f"✅ Item ajouté au craft!")
+                                            found_empty_slot = True
+                                            break
+                                    if found_empty_slot:
+                                        break
+                                if not found_empty_slot:
+                                    print("❌ Aucun slot vide dans la grille de craft!")
+                            button_clicked = True
+                            break
+                    
+                    if not button_clicked:
+                        # Clic sur les boutons "-" du craft (retirer du craft)
+                        for (craft_i, craft_j), minus_button in craft_remove_buttons.items():
+                            if minus_button.collidepoint(event.pos):
+                                craft_slot = CRAFTING_GRID.slots[craft_i][craft_j]
+                                if craft_slot.item_id and craft_slot.quantity > 0:
+                                    # Essayer d'ajouter à un slot existant de l'inventaire
+                                    added = False
+                                    # Chercher d'abord dans l'inventaire
+                                    for inv_slot in player.inventory:
+                                        if inv_slot.item_id == craft_slot.item_id and inv_slot.quantity < 64:
+                                            inv_slot.quantity += 1
+                                            craft_slot.quantity -= 1
+                                            if craft_slot.quantity <= 0:
+                                                craft_slot.item_id = None
+                                            added = True
+                                            print(f"✅ Item retiré du craft!")
+                                            break
+                                    # Si pas trouvé, chercher dans la hotbar
+                                    if not added:
+                                        for hotbar_slot in player.hotbar:
+                                            if hotbar_slot.item_id == craft_slot.item_id and hotbar_slot.quantity < 64:
+                                                hotbar_slot.quantity += 1
+                                                craft_slot.quantity -= 1
+                                                if craft_slot.quantity <= 0:
+                                                    craft_slot.item_id = None
+                                                added = True
+                                                print(f"✅ Item retiré du craft!")
+                                                break
+                                    # Si toujours pas ajouté, chercher un slot vide
+                                    if not added:
+                                        for inv_slot in player.inventory:
+                                            if inv_slot.item_id is None:
+                                                inv_slot.item_id = craft_slot.item_id
+                                                inv_slot.quantity = craft_slot.quantity
+                                                craft_slot.item_id = None
+                                                craft_slot.quantity = 0
+                                                added = True
+                                                print(f"✅ Item retiré du craft!")
+                                                break
+                                        if not added:
+                                            for hotbar_slot in player.hotbar:
+                                                if hotbar_slot.item_id is None:
+                                                    hotbar_slot.item_id = craft_slot.item_id
+                                                    hotbar_slot.quantity = craft_slot.quantity
+                                                    craft_slot.item_id = None
+                                                    craft_slot.quantity = 0
+                                                    added = True
+                                                    print(f"✅ Item retiré du craft!")
+                                                    break
+                                button_clicked = True
+                                break
+                    
+                    if not button_clicked:
+                        # Clic sur le bouton Crafter
+                        if CRAFTING_GRID.craft_button_rect.collidepoint(event.pos):
+                            if craft_item(player, CRAFTING_GRID.slots):
+                                # Effacer la grille de craft
+                                CRAFTING_GRID.slots = [[InventorySlot() for _ in range(2)] for _ in range(2)]
+                        
+                        # Clic sur le bouton Sauvegarder
+                        elif save_button.rect.collidepoint(event.pos):
+                            await save_game(player, tiles)
+                            print("Partie sauvegardée depuis l'inventaire !")
+                            game_state = config.STATE_PLAYING
 
         pygame.display.flip()
         await asyncio.sleep(0)
