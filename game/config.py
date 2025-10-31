@@ -20,12 +20,13 @@ STATE_CONFIRM_NEW_GAME = "confirm_new_game"
 LAYER_BACKGROUND = 0
 LAYER_FOREGROUND = 1
 
-WORLD_WIDTH = 32  # number of tiles horizontally
+WORLD_WIDTH = 160  # number of tiles horizontally (5x larger)
 SKY_ROWS = 8
 SOIL_ROWS = 3
-STONE_ROWS = 10
+STONE_ROWS = 32
+BEDROCK_ROWS = 2
 
-WORLD_HEIGHT = SKY_ROWS + SOIL_ROWS + STONE_ROWS
+WORLD_HEIGHT = SKY_ROWS + SOIL_ROWS + STONE_ROWS + BEDROCK_ROWS
 WORLD_PIXEL_WIDTH = WORLD_WIDTH * TILE_SIZE
 WORLD_PIXEL_HEIGHT = WORLD_HEIGHT * TILE_SIZE
 SCREEN_WIDTH = min(1280, WORLD_PIXEL_WIDTH)
@@ -41,7 +42,15 @@ HOTBAR_SLOT_SIZE = 64
 INVENTORY_ROWS = 3
 INVENTORY_COLS = 9
 HOTBAR_PADDING = 8
-PLAYER_TOOL_ITEMS = {"hand", "shovel", "pickaxe"}
+PLAYER_TOOL_ITEMS = {"hand", "shovel", "pickaxe", "pioche_bois", "pioche_pierre", "hache_bois", "hache_pierre"}
+TOOL_ALIASES = {
+    "pioche_bois": "pickaxe",
+    "pioche_pierre": "pickaxe",
+    "hache_bois": "axe",
+    "hache_pierre": "axe",
+}
+
+DEBUG_LOGS = False
 HOTBAR_SLOT_KEYS = {
     pygame.K_1: 0,
     pygame.K_2: 1,
@@ -56,3 +65,5 @@ HOTBAR_SLOT_KEYS = {
 
 PLACE_MODE_BUTTON_POS = (20, 20)
 PLACE_MODE_BUTTON_SIZE = (180, 44)
+
+ITEM_ENTITY_SCALE = 0.3  # Rendered and collision size relative to a tile

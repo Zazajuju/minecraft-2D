@@ -9,13 +9,18 @@ from .assets import load_texture
 from .blocks import InventorySlot, PLACEABLE_ITEMS
 
 
+def _debug(message: str) -> None:
+    if config.DEBUG_LOGS:
+        safe = message.encode("ascii", "replace").decode("ascii")
+        print(safe)
+
+
+
 class Player:
     def __init__(self):
         self.facing_right = True
-        collision_width = max(1, int(round(config.TILE_SIZE * config.PLAYER_COLLISION_WIDTH_RATIO)))
-        collision_height = max(1, int(round(config.TILE_SIZE * config.PLAYER_HEIGHT_BLOCKS)))
-        self.rect = pygame.Rect(0, 0, collision_width, collision_height)
-        self._reinit_surfaces()  # Initialise les images et offsets
+        self.rect = pygame.Rect(0, 0, 1, 1)
+        self._reinit_surfaces(adjust_rect=True)  # Initialise les images et offsets
         ground_y = config.SKY_ROWS * config.TILE_SIZE
         self.rect.midbottom = (config.WORLD_PIXEL_WIDTH // 2, ground_y)
         self.velocity = pygame.Vector2(0, 0)
@@ -24,6 +29,7 @@ class Player:
         self.gravity = 0.9
         self.on_ground = False
         self.current_tool: str = config.DEFAULT_TOOL
+        self.current_tool_item: str = config.DEFAULT_TOOL
         self.hotbar: List[InventorySlot] = [InventorySlot() for _ in range(config.HOTBAR_SLOT_COUNT)]
         self.inventory: List[InventorySlot] = [
             InventorySlot() for _ in range(config.INVENTORY_ROWS * config.INVENTORY_COLS)
@@ -38,8 +44,8 @@ class Player:
         self.reset_breaking()
         self.update_tool_from_selection()
 
-    def _reinit_surfaces(self) -> None:
-        """Recharge les surfaces Pygame qui ne sont pas sauvegardées."""
+    def _reinit_surfaces(self, adjust_rect: bool = False) -> None:
+        """Recharge les surfaces Pygame qui ne sont pas sauvegardees."""
         raw_image = load_texture("joueur.png", auto_scale=False)
         if raw_image.get_width() == 0:
             raise ValueError("joueur.png ne contient pas de pixels opaques.")
@@ -49,6 +55,15 @@ class Player:
         self.image_right = pygame.transform.smoothscale(raw_image, (display_width, display_height))
         self.image_left = pygame.transform.flip(self.image_right, True, False)
         self.update_image()
+        if adjust_rect:
+            new_width, new_height = self.image.get_size()
+            if isinstance(getattr(self, "rect", None), pygame.Rect):
+                midbottom = self.rect.midbottom
+                self.rect.width = new_width
+                self.rect.height = new_height
+                self.rect.midbottom = midbottom
+            else:
+                self.rect = pygame.Rect(0, 0, new_width, new_height)
         extra_width = self.image.get_width() - self.rect.width
         extra_height = self.image.get_height() - self.rect.height
         self.draw_offset = pygame.Vector2(extra_width / 2, extra_height)
@@ -78,21 +93,25 @@ class Player:
         self.update_image()
 
     def set_tool(self, tool_name: str) -> None:
-        if tool_name in config.PLAYER_TOOL_ITEMS and tool_name != self.current_tool:
-            self.current_tool = tool_name
-            print(f"Outil actuel: {self.current_tool}")
+        if tool_name not in config.PLAYER_TOOL_ITEMS:
+            return
+        effective_tool = config.TOOL_ALIASES.get(tool_name, tool_name)
+        if effective_tool != self.current_tool or tool_name != self.current_tool_item:
+            self.current_tool = effective_tool
+            self.current_tool_item = tool_name
+            _debug(f"Outil actuel: {tool_name}")
 
     def select_slot(self, index: int) -> None:
         if 0 <= index < config.HOTBAR_SLOT_COUNT:
             if index != self.selected_slot:
                 self.selected_slot = index
-                print(f"Slot selectionne: {index + 1}")
+                _debug(f"Slot selectionne: {index + 1}")
             self.update_tool_from_selection()
 
     def toggle_place_mode(self) -> None:
         self.place_in_background = not self.place_in_background
         mode = "arriere-plan" if self.place_in_background else "avant-plan"
-        print(f"Mode de pose: {mode}")
+        _debug(f"Mode de pose: {mode}")
 
     def update_tool_from_selection(self) -> None:
         selected_item = self.get_selected_item_id()
@@ -115,7 +134,7 @@ class Player:
         for _ in range(amount):
             slot = self._find_slot_for_item(item_id)
             if slot is None:
-                print(f"Inventaire plein, impossible d'ajouter {item_id}.")
+                _debug(f"Inventaire plein, impossible d'ajouter {item_id}.")
                 break
             if slot.item_id is None:
                 slot.item_id = item_id
@@ -125,10 +144,10 @@ class Player:
             added += 1
         if added:
             total = self._count_item(item_id)
-            print(f"Inventaire: {item_id} x{total}")
+            _debug(f"Inventaire: {item_id} x{total}")
 
     def _find_slot_for_item(self, item_id: str) -> Optional[InventorySlot]:
-        # Priorité 1: Stacker sur un slot existant (hotbar puis inventaire)
+        # Priorite 1: Stacker sur un slot existant (hotbar puis inventaire)
         for slot in self.hotbar:
             if slot.item_id == item_id:
                 return slot
@@ -136,7 +155,7 @@ class Player:
             if slot.item_id == item_id:
                 return slot
 
-        # Priorité 2: Trouver un slot vide (hotbar puis inventaire)
+        # Priorite 2: Trouver un slot vide (hotbar puis inventaire)
         for slot in self.hotbar:
             if slot.item_id is None or slot.quantity == 0:
                 return slot
@@ -205,10 +224,10 @@ class Player:
             self.rect.bottom = config.WORLD_PIXEL_HEIGHT
 
     def __getstate__(self) -> dict:
-        """Prépare l'objet Player pour la sauvegarde."""
+        """Prepare l'objet Player pour la sauvegarde."""
         state = self.__dict__.copy()
         # Supprimer les attributs qui sont des surfaces Pygame
-        # Ils seront recréés au chargement
+        # Ils seront recrees au chargement
         del state["image"]
         del state["image_right"]
         del state["image_left"]
@@ -216,8 +235,8 @@ class Player:
         return state
 
     def __setstate__(self, state: dict) -> None:
-        """Restaure l'objet Player après le chargement."""
-        # Restaurer les attributs sauvegardés
+        """Restaure l'objet Player apres le chargement."""
+        # Restaurer les attributs sauvegardes
         self.__dict__.update(state)
-        # Recréer les surfaces Pygame manquantes
-        self._reinit_surfaces()
+        # Recreer les surfaces Pygame manquantes
+        self._reinit_surfaces(adjust_rect=True)

@@ -14,6 +14,19 @@
       "description": "Planches de bois"
     },
     {
+      "id": "sticks_from_planks",
+      "output": {
+        "item_id": "baton",
+        "quantity": 4
+      },
+      "grid": [
+        ["planks", null, null],
+        ["planks", null, null],
+        [null, null, null]
+      ],
+      "description": "Bâtons"
+    },
+    {
       "id": "crafting_table",
       "output": {
         "item_id": "table-de-craft",
@@ -25,6 +38,58 @@
         [null, null, null]
       ],
       "description": "Table de craft"
+    },
+    {
+      "id": "wooden_pickaxe",
+      "output": {
+        "item_id": "pioche_bois",
+        "quantity": 1
+      },
+      "grid": [
+        ["planks", "planks", "planks"],
+        [null, "baton", null],
+        [null, "baton", null]
+      ],
+      "description": "Pioche en bois"
+    },
+    {
+      "id": "wooden_axe",
+      "output": {
+        "item_id": "hache_bois",
+        "quantity": 1
+      },
+      "grid": [
+        ["planks", "planks", null],
+        ["planks", "baton", null],
+        [null, "baton", null]
+      ],
+      "description": "Hache en bois"
+    },
+    {
+      "id": "stone_pickaxe",
+      "output": {
+        "item_id": "pioche_pierre",
+        "quantity": 1
+      },
+      "grid": [
+        ["bloc_de_pierre", "bloc_de_pierre", "bloc_de_pierre"],
+        [null, "baton", null],
+        [null, "baton", null]
+      ],
+      "description": "Pioche en pierre"
+    },
+    {
+      "id": "stone_axe",
+      "output": {
+        "item_id": "hache_pierre",
+        "quantity": 1
+      },
+      "grid": [
+        ["bloc_de_pierre", "bloc_de_pierre", null],
+        ["bloc_de_pierre", "baton", null],
+        [null, "baton", null]
+      ],
+      "description": "Hache en pierre"
     }
   ]
 }

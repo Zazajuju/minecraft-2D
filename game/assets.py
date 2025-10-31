@@ -5,7 +5,7 @@ import pygame
 
 from . import config
 
-# Détecte si le jeu tourne dans un environnement web (via Pygbag/WASM)
+# Detecte si le jeu tourne dans un environnement web (via Pygbag/WASM)
 IS_WEB = sys.platform in ("emscripten", "wasi")
 
 

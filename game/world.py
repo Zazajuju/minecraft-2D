@@ -10,6 +10,32 @@ from .blocks import Block, BlockType
 if TYPE_CHECKING:
     from .player import Player
 
+_SOLID_CACHE: List[pygame.Rect] = []
+_SOLID_CACHE_DIRTY: bool = True
+
+
+def mark_solid_cache_dirty() -> None:
+    global _SOLID_CACHE_DIRTY
+    _SOLID_CACHE_DIRTY = True
+
+
+def _rebuild_solid_cache(tiles: List[List[Dict[str, Optional[Block]]]]) -> None:
+    global _SOLID_CACHE, _SOLID_CACHE_DIRTY
+    solids: List[pygame.Rect] = []
+    for row_index, row in enumerate(tiles):
+        for col_index, cell in enumerate(row):
+            block = cell.get("foreground")
+            if block is not None and block.is_solid:
+                rect = pygame.Rect(
+                    col_index * config.TILE_SIZE,
+                    row_index * config.TILE_SIZE,
+                    config.TILE_SIZE,
+                    config.TILE_SIZE,
+                )
+                solids.append(rect)
+    _SOLID_CACHE = solids
+    _SOLID_CACHE_DIRTY = False
+
 
 def generate_height_map(
     base_height: int = config.SKY_ROWS,
@@ -17,7 +43,7 @@ def generate_height_map(
 ) -> List[int]:
     """Produce une carte de hauteur douce pour le terrain."""
     min_ground = max(1, base_height - variation)
-    max_ground = min(config.WORLD_HEIGHT - config.SOIL_ROWS - config.STONE_ROWS, base_height + variation)
+    max_ground = min(config.WORLD_HEIGHT - config.SOIL_ROWS - config.STONE_ROWS - config.BEDROCK_ROWS, base_height + variation)
     height = base_height
     heights: List[int] = []
 
@@ -50,7 +76,7 @@ def build_world(
             ground_levels.extend([ground_levels[-1]] * (config.WORLD_WIDTH - len(ground_levels)))
 
     min_ground = max(1, config.SKY_ROWS - 3)
-    max_ground = min(config.WORLD_HEIGHT - config.SOIL_ROWS - config.STONE_ROWS, config.SKY_ROWS + 6)
+    max_ground = min(config.WORLD_HEIGHT - config.SOIL_ROWS - config.STONE_ROWS - config.BEDROCK_ROWS, config.SKY_ROWS + 6)
     ground_levels = [
         max(min_ground, min(max_ground, int(level)))
         for level in ground_levels
@@ -70,30 +96,24 @@ def build_world(
                     block_instance = Block(block_types["dirt"])
                 elif depth < config.SOIL_ROWS + config.STONE_ROWS:
                     block_instance = Block(block_types["stone"])
+                elif depth < config.SOIL_ROWS + config.STONE_ROWS + config.BEDROCK_ROWS:
+                    block_instance = Block(block_types["bedrock"])
+                else:
+                    block_instance = Block(block_types["bedrock"])
             tile_row.append({
                 "background": None,
                 "foreground": block_instance
             })
         tiles.append(tile_row)
 
+    mark_solid_cache_dirty()
     return tiles
 
 
 def compute_solid_rects(tiles: List[List[Dict[str, Optional[Block]]]]) -> List[pygame.Rect]:
-    solids: List[pygame.Rect] = []
-    for row_index, row in enumerate(tiles):
-        for col_index, cell in enumerate(row):
-            for block in [cell.get("foreground"), cell.get("background")]:
-                if block is not None and block.is_solid:
-                    rect = pygame.Rect(
-                        col_index * config.TILE_SIZE,
-                        row_index * config.TILE_SIZE,
-                        config.TILE_SIZE,
-                        config.TILE_SIZE,
-                    )
-                    solids.append(rect)
-                    break
-    return solids
+    if _SOLID_CACHE_DIRTY:
+        _rebuild_solid_cache(tiles)
+    return _SOLID_CACHE
 
 
 def tile_coords_from_world(world_pos: pygame.Vector2) -> Tuple[int, int]:
@@ -125,13 +145,15 @@ def remove_block(tiles: List[List[Dict[str, Optional[Block]]]], tile_x: int, til
     block = cell.get(layer)
     if block:
         cell[layer] = None
+        if layer == "foreground" and block.is_solid:
+            mark_solid_cache_dirty()
     return block
 
 
 def clear_current_break_target(player: "Player", tiles: List[List[Dict[str, Optional[Block]]]]) -> None:
     if player.break_target:
         tile_x, tile_y = player.break_target
-        # Réinitialiser les dégâts sur les blocs des deux layers
+        # Reinitialiser les degats sur les blocs des deux layers
         for layer in ("foreground", "background"):
             current_block = get_block(tiles, tile_x, tile_y, layer)
             if current_block:
